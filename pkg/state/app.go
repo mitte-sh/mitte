@@ -36,6 +36,20 @@ type App struct {
 	Internal      bool              `json:"internal,omitempty"`       // Whether the app is internal (not exposed to the internet)
 	Auth          *AuthConfig       `json:"auth,omitempty"`           // Auth protection config
 	StreamPaths   []string          `json:"stream_paths,omitempty"`   // Path prefixes that require streaming (SSE); get flush_interval -1 in Caddy
+	Compression   *bool             `json:"compression,omitempty"`    // Whether to enable response compression (zstd + gzip); nil means enabled by default
+	CacheHeaders  *bool             `json:"cache_headers,omitempty"`  // Whether to enable static asset caching headers; nil means enabled by default
+}
+
+// CompressionEnabled reports whether response compression is on for this app.
+// Compression defaults to enabled for apps that predate the setting.
+func (a *App) CompressionEnabled() bool {
+	return a.Compression == nil || *a.Compression
+}
+
+// CacheHeadersEnabled reports whether static asset caching headers are on for
+// this app. Cache headers default to enabled for apps that predate the setting.
+func (a *App) CacheHeadersEnabled() bool {
+	return a.CacheHeaders == nil || *a.CacheHeaders
 }
 
 // AuthConfig holds authentication settings for an app.

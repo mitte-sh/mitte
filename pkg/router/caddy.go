@@ -76,14 +76,16 @@ func reloadCaddy() error {
 // SetAppRoutes creates, updates, or deletes the Caddyfile for an app
 // to ensure its configuration matches the provided list of domains.
 func SetAppRoutes(appName string, domains []string, hostPort string, streamPaths []string) error {
-	return SetAppRoutesWithAuth(appName, domains, hostPort, false, "", streamPaths)
+	return SetAppRoutesWithAuth(appName, domains, hostPort, false, "", streamPaths, true, true)
 }
 
 // SetAppRoutesWithAuth creates, updates, or deletes the Caddyfile for an app.
 // When authEnabled is true, a forward_auth block is added to protect the app.
 // streamPaths are path matchers (e.g. "/sse/*") that require streaming and
 // get a dedicated reverse_proxy with flush_interval -1 so SSE is not buffered.
-func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, authEnabled bool, authPolicy string, streamPaths []string) error {
+// compress controls response compression (zstd + gzip); cacheHeaders controls
+// static asset caching headers.
+func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, authEnabled bool, authPolicy string, streamPaths []string, compress bool, cacheHeaders bool) error {
 	// If an app has no domains, its config file should be removed.
 	if len(domains) == 0 {
 		logger.Info(fmt.Sprintf("No domains for '%s'. Removing Caddy route file.", appName))
@@ -101,7 +103,7 @@ func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, aut
 
 	// Join all domains with a space for the Caddyfile header.
 	domainHeader := strings.Join(domains, " ")
-	content := buildAppCaddyfile(domainHeader, hostPort, authEnabled, authPolicy, streamPaths)
+	content := buildAppCaddyfile(domainHeader, hostPort, authEnabled, authPolicy, streamPaths, compress, cacheHeaders)
 
 	// Write/overwrite the file using sudo and tee.
 	cmd := exec.Command("sudo", "tee", filePath)
@@ -120,7 +122,9 @@ func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, aut
 // per-domain via its ACL rules in configuration.yml.
 // streamPaths are emitted as a named matcher with a streaming reverse_proxy
 // (flush_interval -1) so that SSE responses are flushed immediately.
-func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPolicy string, streamPaths []string) string {
+// compress enables zstd+gzip response compression; cacheHeaders enables
+// long-lived caching for immutable hashed assets.
+func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPolicy string, streamPaths []string, compress bool, cacheHeaders bool) string {
 	var b strings.Builder
 
 	b.WriteString(domainHeader)
@@ -131,6 +135,38 @@ func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPoli
 		b.WriteString("\t\turi /api/authz/forward-auth\n")
 		b.WriteString("\t\tcopy_headers Remote-User Remote-Groups Remote-Name Remote-Email\n")
 		b.WriteString("\t}\n")
+	}
+
+	if compress {
+		// Already-compressed formats gain nothing from re-compression, so skip
+		// them to avoid wasting CPU on the hot path.
+		b.WriteString("\t@compressed {\n")
+		b.WriteString("\t\tpath *.jpg *.jpeg *.png *.webp *.gif *.avif *.ico *.woff *.woff2 *.ttf *.otf *.zip *.gz *.br *.zst *.mp3 *.mp4 *.webm *.pdf\n")
+		b.WriteString("\t}\n")
+		b.WriteString("\tencode zstd gzip {\n")
+		b.WriteString("\t\tmatch <not @compressed>\n")
+		b.WriteString("\t}\n")
+	}
+
+	if cacheHeaders {
+		// Hashed/immutable assets can be cached aggressively; revalidating
+		// assets use a short cache with must-revalidate to stay correct.
+		// Streaming paths are excluded so SSE responses are never cached by
+		// clients or intermediaries.
+		b.WriteString("\t@immutable {\n")
+		b.WriteString("\t\tpath_regexp \\.(\\w{8,}\\.)?(js|css|woff2?|ttf|otf|png|jpe?g|webp|avif|gif|svg|ico|mp4|webm)$\n")
+		b.WriteString("\t}\n")
+		b.WriteString("\theader @immutable Cache-Control \"public, max-age=31536000, immutable\"\n")
+		if len(streamPaths) > 0 {
+			b.WriteString("\t@sse_cache {\n")
+			for _, p := range streamPaths {
+				b.WriteString(fmt.Sprintf("\t\tpath %s\n", p))
+			}
+			b.WriteString("\t}\n")
+			b.WriteString("\theader <not @sse_cache> Cache-Control \"public, max-age=3600, must-revalidate\"\n")
+		} else {
+			b.WriteString("\theader Cache-Control \"public, max-age=3600, must-revalidate\"\n")
+		}
 	}
 
 	if len(streamPaths) > 0 {

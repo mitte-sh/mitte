@@ -243,6 +243,35 @@ var appsListStreamPathsCmd = &cobra.Command{
 	Run:     runAppsListStreamPaths,
 }
 
+var appsSetCompressionCmd = &cobra.Command{
+	Use:   "set-compression <app-name> <on|off>",
+	Short: "Enable or disable response compression for an application",
+	Long: `Enable or disable zstd+gzip response compression for an application.
+Compression reduces payload size for text-based assets (CSS, JS, HTML, SVG, JSON),
+speeding up parallel asset downloads. Already-compressed formats (images, fonts,
+video) are automatically skipped.
+Compression is enabled by default for all apps.
+Examples:
+  mitte apps set-compression myapp on
+  mitte apps set-compression myapp off`,
+	Args: cobra.ExactArgs(2),
+	Run:  runAppsSetCompression,
+}
+
+var appsSetCacheHeadersCmd = &cobra.Command{
+	Use:   "set-cache-headers <app-name> <on|off>",
+	Short: "Enable or disable static asset caching headers for an application",
+	Long: `Enable or disable Cache-Control headers for an application's static assets.
+When enabled, hashed/immutable assets are cached for one year and revalidating
+assets for one hour, drastically reducing repeat downloads for returning visitors.
+Cache headers are enabled by default for all apps.
+Examples:
+  mitte apps set-cache-headers myapp on
+  mitte apps set-cache-headers myapp off`,
+	Args: cobra.ExactArgs(2),
+	Run:  runAppsSetCacheHeaders,
+}
+
 var appsEnableCmd = &cobra.Command{
 	Use:   "enable <app-name>",
 	Short: "Enable an application",
@@ -316,6 +345,12 @@ func init() {
 	appsCmd.AddCommand(appsUnsetStreamPathsCmd)
 
 	appsCmd.AddCommand(appsListStreamPathsCmd)
+
+	appsSetCompressionCmd.Flags().Bool("no-restart", false, "Set compression without restarting the application")
+	appsCmd.AddCommand(appsSetCompressionCmd)
+
+	appsSetCacheHeadersCmd.Flags().Bool("no-restart", false, "Set cache headers without restarting the application")
+	appsCmd.AddCommand(appsSetCacheHeadersCmd)
 
 	appsCmd.AddCommand(appsEnableCmd)
 	appsCmd.AddCommand(appsDisableCmd)
@@ -480,7 +515,7 @@ func runAppsCreate(cmd *cobra.Command, args []string) {
 		if authEnabled {
 			authPolicy = app.Auth.Policy
 		}
-		if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths); err != nil {
+		if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 			logger.Error("Could not update routes", "err", err)
 			// Don't exit here, the app is running, just not routable.
 		}
@@ -698,7 +733,7 @@ func runAppsBuild(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Failed to update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1164,7 +1199,7 @@ func runAppsDeployImage(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Failed to update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1420,7 +1455,7 @@ func runAppsEnable(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Failed to update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1524,7 +1559,7 @@ func runAppsExpose(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Could not update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1785,5 +1820,107 @@ func runAppsListStreamPaths(cmd *cobra.Command, args []string) {
 	logger.Info(fmt.Sprintf("Stream paths for app '%s':", appName))
 	for i, p := range app.StreamPaths {
 		logger.Info(fmt.Sprintf("  %d. %s", i+1, p))
+	}
+}
+
+func runAppsSetCompression(cmd *cobra.Command, args []string) {
+	appName := args[0]
+	value := strings.ToLower(strings.TrimSpace(args[1]))
+
+	enable := false
+	switch value {
+	case "on", "true", "enable", "enabled", "yes", "1":
+		enable = true
+	case "off", "false", "disable", "disabled", "no", "0":
+		enable = false
+	default:
+		logger.Error(fmt.Sprintf("Invalid value '%s'. Use 'on' or 'off'.", value))
+		os.Exit(1)
+	}
+
+	noRestart, _ := cmd.Flags().GetBool("no-restart")
+
+	logger.Info(fmt.Sprintf("Setting compression for app '%s' to %s...", appName, map[bool]string{true: "on", false: "off"}[enable]))
+
+	app, err := state.Load(appName)
+	if err != nil {
+		logger.Error(fmt.Sprintf("Could not load app '%s'", appName), "err", err)
+		os.Exit(1)
+	}
+
+	if len(app.Domains) == 0 && !app.Internal {
+		logger.Error(fmt.Sprintf("App '%s' does not exist.", appName))
+		os.Exit(1)
+	}
+
+	app.Compression = &enable
+
+	if err := app.Save(); err != nil {
+		logger.Error("Could not save app configuration", "err", err)
+		os.Exit(1)
+	}
+
+	logger.Info("done.")
+
+	if !noRestart {
+		logger.Info("Redeploying application to apply changes...")
+		if err := actions.RestartApp(appName); err != nil {
+			logger.Error("Error redeploying application", "err", err)
+			os.Exit(1)
+		}
+		logger.Info(fmt.Sprintf("Compression %s for '%s'. The application is now restarting.", map[bool]string{true: "enabled", false: "disabled"}[enable], appName))
+	} else {
+		logger.Info(fmt.Sprintf("To deploy the app with the updated compression setting, run: mitte apps deploy-image %s", appName))
+	}
+}
+
+func runAppsSetCacheHeaders(cmd *cobra.Command, args []string) {
+	appName := args[0]
+	value := strings.ToLower(strings.TrimSpace(args[1]))
+
+	enable := false
+	switch value {
+	case "on", "true", "enable", "enabled", "yes", "1":
+		enable = true
+	case "off", "false", "disable", "disabled", "no", "0":
+		enable = false
+	default:
+		logger.Error(fmt.Sprintf("Invalid value '%s'. Use 'on' or 'off'.", value))
+		os.Exit(1)
+	}
+
+	noRestart, _ := cmd.Flags().GetBool("no-restart")
+
+	logger.Info(fmt.Sprintf("Setting cache headers for app '%s' to %s...", appName, map[bool]string{true: "on", false: "off"}[enable]))
+
+	app, err := state.Load(appName)
+	if err != nil {
+		logger.Error(fmt.Sprintf("Could not load app '%s'", appName), "err", err)
+		os.Exit(1)
+	}
+
+	if len(app.Domains) == 0 && !app.Internal {
+		logger.Error(fmt.Sprintf("App '%s' does not exist.", appName))
+		os.Exit(1)
+	}
+
+	app.CacheHeaders = &enable
+
+	if err := app.Save(); err != nil {
+		logger.Error("Could not save app configuration", "err", err)
+		os.Exit(1)
+	}
+
+	logger.Info("done.")
+
+	if !noRestart {
+		logger.Info("Redeploying application to apply changes...")
+		if err := actions.RestartApp(appName); err != nil {
+			logger.Error("Error redeploying application", "err", err)
+			os.Exit(1)
+		}
+		logger.Info(fmt.Sprintf("Cache headers %s for '%s'. The application is now restarting.", map[bool]string{true: "enabled", false: "disabled"}[enable], appName))
+	} else {
+		logger.Info(fmt.Sprintf("To deploy the app with the updated cache headers setting, run: mitte apps deploy-image %s", appName))
 	}
 }

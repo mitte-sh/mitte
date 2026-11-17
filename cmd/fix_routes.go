@@ -94,7 +94,7 @@ Use this after Docker daemon restart or when Caddy shows "connection refused" er
 				if authEnabled {
 					authPolicy = app.Auth.Policy
 				}
-				if err := router.SetAppRoutesWithAuth(appName, app.Domains, currentPort, authEnabled, authPolicy, app.StreamPaths); err != nil {
+				if err := router.SetAppRoutesWithAuth(appName, app.Domains, currentPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 					logger.Error("Could not update Caddy route", "err", err)
 				} else {
 					logger.Error(fmt.Sprintf("  ✓ Updated Caddy route to port %s", currentPort))
