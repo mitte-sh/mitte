@@ -74,30 +74,28 @@ Use this after Docker daemon restart or when Caddy shows "connection refused" er
 			}
 
 			// Check if port has changed
-			if app.HostPort == currentPort {
-				logger.Error(fmt.Sprintf("  ✓ Route is correct (port %s)", currentPort))
-				continue
+			if app.HostPort != currentPort {
+				logger.Error(fmt.Sprintf("  ! Port changed: %s -> %s", app.HostPort, currentPort))
+				// Update app state with the current port.
+				app.HostPort = currentPort
+				if err := app.Save(); err != nil {
+					logger.Warn("Could not save app state", "err", err)
+				}
 			}
 
-			logger.Error(fmt.Sprintf("  ! Port changed: %s -> %s", app.HostPort, currentPort))
-
-			// Update app state
-			app.HostPort = currentPort
-			if err := app.Save(); err != nil {
-				logger.Warn("Could not save app state", "err", err)
-			}
-
-			// Update Caddy route
+			// Regenerate the Caddy route unconditionally so any template changes
+			// or invalid directives are repaired, resetting the app to its
+			// current configuration defaults.
 			if len(app.Domains) > 0 {
 				authEnabled := app.Auth != nil && app.Auth.Enabled
 				authPolicy := ""
 				if authEnabled {
 					authPolicy = app.Auth.Policy
 				}
-				if err := router.SetAppRoutesWithAuth(appName, app.Domains, currentPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+				if err := router.SetAppRoutesWithAuth(appName, app.Domains, currentPort, authEnabled, authPolicy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 					logger.Error("Could not update Caddy route", "err", err)
 				} else {
-					logger.Error(fmt.Sprintf("  ✓ Updated Caddy route to port %s", currentPort))
+					logger.Error(fmt.Sprintf("  ✓ Regenerated Caddy route (port %s)", currentPort))
 					fixedCount++
 				}
 			} else {
@@ -106,9 +104,9 @@ Use this after Docker daemon restart or when Caddy shows "connection refused" er
 		}
 
 		if fixedCount > 0 {
-			logger.Info(fmt.Sprintf("Fixed %d broken route(s).", fixedCount))
+			logger.Info(fmt.Sprintf("Regenerated %d route(s).", fixedCount))
 		} else {
-			logger.Info("No broken routes found.")
+			logger.Info("No routes regenerated.")
 		}
 	},
 }

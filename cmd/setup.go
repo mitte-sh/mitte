@@ -627,7 +627,8 @@ func installMitteBinary() error {
 func enableAdminMode() {
 	const caddyfilePath = "/etc/caddy/Caddyfile"
 	const adminDirective = "admin localhost:2019"
-	const adminBlock = "{\n\t" + adminDirective + "\n}\n"
+	const protocolsDirective = "servers {\n\tprotocols h1 h2 h3\n}\n"
+	const adminBlock = "{\n\t" + adminDirective + "\n\t" + protocolsDirective + "}\n"
 
 	logger.Info(fmt.Sprintf("Checking Caddy configuration at %s", caddyfilePath))
 
@@ -646,59 +647,91 @@ func enableAdminMode() {
 	}
 
 	content := string(contentBytes)
-	lines := strings.Split(content, "\n")
 
-	hasAdminDirective := false
-	for _, line := range lines {
-		if strings.Contains(strings.TrimSpace(line), "admin ") {
-			hasAdminDirective = true
-			logger.Info(fmt.Sprintf("Admin mode is already configured: \"%s\"", strings.TrimSpace(line)))
-			break
+	if !strings.Contains(content, adminDirective) || !strings.Contains(content, "protocols h1 h2 h3") {
+		// At least one of the global directives is missing; rebuild the global
+		// options block to contain both.
+		content = ensureGlobalDirectives(content, adminDirective, protocolsDirective)
+		err = os.WriteFile(caddyfilePath, []byte(content), 0644)
+		if err != nil {
+			logger.Fatal("Failed to write updated Caddyfile", "err", err)
 		}
-	}
-
-	if hasAdminDirective {
-		logger.Info("No changes needed.")
+		logger.Info("Successfully updated global Caddy options.")
 		return
 	}
 
-	logger.Info("Admin directive not found. Modifying Caddyfile...")
+	logger.Info("Global options already configured: admin mode and HTTP/3 enabled.")
+}
 
-	firstNonEmptyLineIdx := -1
+// ensureGlobalDirectives guarantees the admin and servers(HTTP/3) directives are
+// present in the Caddyfile. It inserts them into an existing global options
+// block when one exists, otherwise it prepends a fresh block. Existing
+// directives are preserved and not duplicated.
+func ensureGlobalDirectives(content, adminDirective, protocolsDirective string) string {
+	lines := strings.Split(content, "\n")
+
+	// Locate the first global options block, if any. A global options block is
+	// the first non-empty, non-comment line that starts with "{". If the file
+	// starts with site addresses, there is no global block.
+	globalBlockIdx := -1
 	for i, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			firstNonEmptyLineIdx = i
-			break
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
 		}
+		if strings.HasPrefix(trimmed, "{") {
+			globalBlockIdx = i
+		}
+		break
 	}
 
-	var newContent string
-	if firstNonEmptyLineIdx != -1 && strings.HasPrefix(strings.TrimSpace(lines[firstNonEmptyLineIdx]), "{") {
-		// A global options block exists. Add the admin directive inside it.
-		lineWithBrace := lines[firstNonEmptyLineIdx]
+	var body string
+	if globalBlockIdx != -1 {
+		// There is an existing global options block. Keep it and inject any
+		// missing directives right after the opening brace.
+		lineWithBrace := lines[globalBlockIdx]
 		pos := strings.Index(lineWithBrace, "{")
-		restOfLine := lineWithBrace[pos+1:]
+		afterBrace := lineWithBrace[pos+1:]
+
+		var injected []string
+		if !strings.Contains(content, adminDirective) {
+			injected = append(injected, "\t"+adminDirective)
+		}
+		if !strings.Contains(content, protocolsDirective) {
+			protocolsLines := strings.Split(protocolsDirective, "\n")
+			for _, l := range protocolsLines {
+				if strings.TrimSpace(l) != "" {
+					injected = append(injected, "\t"+l)
+				}
+			}
+		}
 
 		var newLines []string
-		newLines = append(newLines, lines[:firstNonEmptyLineIdx]...)
+		newLines = append(newLines, lines[:globalBlockIdx]...)
 		newLines = append(newLines, lineWithBrace[:pos+1])
-		newLines = append(newLines, "\t"+adminDirective)
-		if strings.TrimSpace(restOfLine) != "" {
-			newLines = append(newLines, restOfLine)
+		newLines = append(newLines, injected...)
+		if strings.TrimSpace(afterBrace) != "" {
+			newLines = append(newLines, afterBrace)
 		}
-		newLines = append(newLines, lines[firstNonEmptyLineIdx+1:]...)
-		newContent = strings.Join(newLines, "\n")
+		newLines = append(newLines, lines[globalBlockIdx+1:]...)
+		body = strings.Join(newLines, "\n")
 	} else {
-		// No global options block found, prepend a new one.
-		newContent = adminBlock + "\n" + content
+		// No global options block: prepend a fresh one with both directives.
+		global := "{\n"
+		if !strings.Contains(content, adminDirective) {
+			global += "\t" + adminDirective + "\n"
+		}
+		protocolsLines := strings.Split(protocolsDirective, "\n")
+		for _, l := range protocolsLines {
+			if strings.TrimSpace(l) != "" {
+				global += "\t" + l + "\n"
+			}
+		}
+		global += "}\n"
+		body = global + content
 	}
 
-	err = os.WriteFile(caddyfilePath, []byte(newContent), 0644)
-	if err != nil {
-		logger.Fatal("Failed to write updated Caddyfile", "err", err)
-	}
-
-	logger.Info("Successfully enabled admin mode in Caddyfile.")
+	return body
 }
 
 func configureSSH() {

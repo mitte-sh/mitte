@@ -103,6 +103,9 @@
 - `mitte apps set-stream-paths <app> <path>...` - Set streaming (SSE) paths that get `flush_interval -1` in Caddy
 - `mitte apps unset-stream-paths <app> [path...]` - Unset streaming paths (use `--all` to clear)
 - `mitte apps list-stream-paths <app>` - List streaming paths for an app
+- `mitte apps set-dynamic-paths <app> <path>...` - Set dynamic (no-store) paths that must never be cached
+- `mitte apps unset-dynamic-paths <app> [path...]` - Unset dynamic paths (use `--all`; falls back to defaults)
+- `mitte apps list-dynamic-paths <app>` - List dynamic paths for an app
 
 ### Buildpack Support
 

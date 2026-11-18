@@ -293,7 +293,7 @@ func runAuthEnable(cmd *cobra.Command, args []string) {
 
 	// Update routes with auth
 	if app.HostPort != "" {
-		if err := router.SetAppRoutesWithAuth(appName, app.Domains, app.HostPort, true, policy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+		if err := router.SetAppRoutesWithAuth(appName, app.Domains, app.HostPort, true, policy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 			logger.Error(fmt.Sprintf("Error updating routes: %v", err))
 			os.Exit(1)
 		}

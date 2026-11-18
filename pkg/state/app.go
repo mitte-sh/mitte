@@ -36,6 +36,7 @@ type App struct {
 	Internal      bool              `json:"internal,omitempty"`       // Whether the app is internal (not exposed to the internet)
 	Auth          *AuthConfig       `json:"auth,omitempty"`           // Auth protection config
 	StreamPaths   []string          `json:"stream_paths,omitempty"`   // Path prefixes that require streaming (SSE); get flush_interval -1 in Caddy
+	DynamicPaths  []string          `json:"dynamic_paths,omitempty"`  // Path prefixes that must never be cached; empty means use defaults
 	Compression   *bool             `json:"compression,omitempty"`    // Whether to enable response compression (zstd + gzip); nil means enabled by default
 	CacheHeaders  *bool             `json:"cache_headers,omitempty"`  // Whether to enable static asset caching headers; nil means enabled by default
 }
@@ -50,6 +51,20 @@ func (a *App) CompressionEnabled() bool {
 // this app. Cache headers default to enabled for apps that predate the setting.
 func (a *App) CacheHeadersEnabled() bool {
 	return a.CacheHeaders == nil || *a.CacheHeaders
+}
+
+// defaultDynamicPaths are the e-commerce routes that must never be cached by
+// clients or intermediaries. Apps that do not set explicit dynamic paths fall
+// back to these.
+var defaultDynamicPaths = []string{"/cart*", "/checkout*", "/account*", "/api/*"}
+
+// DynamicPathsOrDefault returns the app's configured dynamic (no-store) paths,
+// falling back to the defaults when none have been set.
+func (a *App) DynamicPathsOrDefault() []string {
+	if len(a.DynamicPaths) == 0 {
+		return defaultDynamicPaths
+	}
+	return a.DynamicPaths
 }
 
 // AuthConfig holds authentication settings for an app.

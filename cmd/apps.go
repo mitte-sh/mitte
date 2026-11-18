@@ -243,6 +243,42 @@ var appsListStreamPathsCmd = &cobra.Command{
 	Run:     runAppsListStreamPaths,
 }
 
+var appsSetDynamicPathsCmd = &cobra.Command{
+	Use:   "set-dynamic-paths <app-name> <path>...",
+	Short: "Set dynamic (no-store) paths for an application",
+	Long: `Set the paths that must never be cached by clients or intermediaries.
+Each path is emitted as a Caddy matcher with a no-store Cache-Control header,
+preventing caching of dynamic content (e.g. carts, checkouts, accounts, APIs).
+Paths support Caddy wildcards, for example:
+  mitte apps set-dynamic-paths myapp /cart* /checkout*
+  mitte apps set-dynamic-paths myapp /account* /api/*
+When no paths are set, the built-in defaults (/cart*, /checkout*, /account*,
+/api/*) apply.`,
+	Args: cobra.MinimumNArgs(2),
+	Run:  runAppsSetDynamicPaths,
+}
+
+var appsUnsetDynamicPathsCmd = &cobra.Command{
+	Use:   "unset-dynamic-paths <app-name> [path...]",
+	Short: "Unset dynamic (no-store) paths for an application",
+	Long: `Unset dynamic paths for an application.
+Use the --all flag to remove all dynamic paths, falling back to the built-in defaults.
+By default, the application is redeployed to apply changes. Use the --no-restart flag to prevent this.
+Examples:
+  mitte apps unset-dynamic-paths myapp /cart*
+  mitte apps unset-dynamic-paths myapp --all`,
+	Args: cobra.MinimumNArgs(1),
+	Run:  runAppsUnsetDynamicPaths,
+}
+
+var appsListDynamicPathsCmd = &cobra.Command{
+	Use:     "list-dynamic-paths <app-name>",
+	Short:   "List dynamic (no-store) paths for an application",
+	Aliases: []string{"dynamic-paths"},
+	Args:    cobra.ExactArgs(1),
+	Run:     runAppsListDynamicPaths,
+}
+
 var appsSetCompressionCmd = &cobra.Command{
 	Use:   "set-compression <app-name> <on|off>",
 	Short: "Enable or disable response compression for an application",
@@ -345,6 +381,15 @@ func init() {
 	appsCmd.AddCommand(appsUnsetStreamPathsCmd)
 
 	appsCmd.AddCommand(appsListStreamPathsCmd)
+
+	appsSetDynamicPathsCmd.Flags().Bool("no-restart", false, "Set the dynamic paths without restarting the application")
+	appsCmd.AddCommand(appsSetDynamicPathsCmd)
+
+	appsUnsetDynamicPathsCmd.Flags().Bool("all", false, "Remove all dynamic paths")
+	appsUnsetDynamicPathsCmd.Flags().Bool("no-restart", false, "Unset the dynamic paths without restarting the application")
+	appsCmd.AddCommand(appsUnsetDynamicPathsCmd)
+
+	appsCmd.AddCommand(appsListDynamicPathsCmd)
 
 	appsSetCompressionCmd.Flags().Bool("no-restart", false, "Set compression without restarting the application")
 	appsCmd.AddCommand(appsSetCompressionCmd)
@@ -515,7 +560,7 @@ func runAppsCreate(cmd *cobra.Command, args []string) {
 		if authEnabled {
 			authPolicy = app.Auth.Policy
 		}
-		if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+		if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 			logger.Error("Could not update routes", "err", err)
 			// Don't exit here, the app is running, just not routable.
 		}
@@ -733,7 +778,7 @@ func runAppsBuild(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Failed to update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1199,7 +1244,7 @@ func runAppsDeployImage(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Failed to update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1455,7 +1500,7 @@ func runAppsEnable(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Failed to update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1559,7 +1604,7 @@ func runAppsExpose(cmd *cobra.Command, args []string) {
 	if authEnabled {
 		authPolicy = app.Auth.Policy
 	}
-	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
+	if err := router.SetAppRoutesWithAuth(appName, app.Domains, deployResult.HostPort, authEnabled, authPolicy, app.StreamPaths, app.DynamicPathsOrDefault(), app.CompressionEnabled(), app.CacheHeadersEnabled()); err != nil {
 		logger.Error("Could not update routes", "err", err)
 		os.Exit(1)
 	}
@@ -1819,6 +1864,161 @@ func runAppsListStreamPaths(cmd *cobra.Command, args []string) {
 
 	logger.Info(fmt.Sprintf("Stream paths for app '%s':", appName))
 	for i, p := range app.StreamPaths {
+		logger.Info(fmt.Sprintf("  %d. %s", i+1, p))
+	}
+}
+
+func runAppsSetDynamicPaths(cmd *cobra.Command, args []string) {
+	appName := args[0]
+	pathArgs := args[1:]
+
+	noRestart, _ := cmd.Flags().GetBool("no-restart")
+
+	if len(pathArgs) == 0 {
+		logger.Error("At least one dynamic path is required")
+		os.Exit(1)
+	}
+
+	logger.Info(fmt.Sprintf("Setting dynamic paths for app '%s'... ", appName))
+
+	app, err := state.Load(appName)
+	if err != nil {
+		logger.Error(fmt.Sprintf("Could not load app '%s'", appName), "err", err)
+		os.Exit(1)
+	}
+
+	if len(app.Domains) == 0 && !app.Internal {
+		logger.Error(fmt.Sprintf("App '%s' does not exist. Create it first with 'mitte apps create %s'", appName, appName))
+		os.Exit(1)
+	}
+
+	var paths []string
+	for _, p := range pathArgs {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "*") {
+			logger.Error(fmt.Sprintf("Invalid dynamic path '%s'. Paths must start with '/' or '*'.", p))
+			logger.Info("Examples: /cart*, /checkout*, /api/*")
+			os.Exit(1)
+		}
+		paths = append(paths, p)
+	}
+
+	app.DynamicPaths = paths
+
+	if err := app.Save(); err != nil {
+		logger.Error("Could not save app configuration", "err", err)
+		os.Exit(1)
+	}
+
+	logger.Info("done.")
+
+	logger.Info(fmt.Sprintf("Success! App '%s' is now configured with %d dynamic path(s)", appName, len(paths)))
+	for i, p := range paths {
+		logger.Info(fmt.Sprintf("  %d. %s", i+1, p))
+	}
+
+	if !noRestart {
+		logger.Info("Redeploying application to apply changes...")
+		if err := actions.RestartApp(appName); err != nil {
+			logger.Error("Error redeploying application", "err", err)
+			os.Exit(1)
+		}
+		logger.Info(fmt.Sprintf("Dynamic paths updated for '%s'. The application is now restarting.", appName))
+	} else {
+		logger.Info(fmt.Sprintf("To deploy the app with the updated dynamic paths, run: mitte apps deploy-image %s", appName))
+	}
+}
+
+func runAppsUnsetDynamicPaths(cmd *cobra.Command, args []string) {
+	if len(args) < 1 {
+		cmd.Help()
+		os.Exit(1)
+	}
+	appName := args[0]
+	pathArgs := args[1:]
+
+	removeAll, _ := cmd.Flags().GetBool("all")
+	noRestart, _ := cmd.Flags().GetBool("no-restart")
+
+	if len(pathArgs) == 0 && !removeAll {
+		logger.Error("At least one dynamic path is required, or use --all")
+		os.Exit(1)
+	}
+
+	logger.Info(fmt.Sprintf("Unsetting dynamic paths for app '%s'... ", appName))
+
+	app, err := state.Load(appName)
+	if err != nil {
+		logger.Error(fmt.Sprintf("Could not load app '%s'", appName), "err", err)
+		os.Exit(1)
+	}
+
+	if len(app.Domains) == 0 && !app.Internal {
+		logger.Error(fmt.Sprintf("App '%s' does not exist.", appName))
+		os.Exit(1)
+	}
+
+	if removeAll {
+		app.DynamicPaths = []string{}
+	} else {
+		var newPaths []string
+		for _, existingPath := range app.DynamicPaths {
+			if slices.Contains(pathArgs, existingPath) {
+				continue
+			}
+			newPaths = append(newPaths, existingPath)
+		}
+		app.DynamicPaths = newPaths
+	}
+
+	if err := app.Save(); err != nil {
+		logger.Error("Could not save app configuration", "err", err)
+		os.Exit(1)
+	}
+
+	logger.Info("done.")
+
+	if !noRestart {
+		logger.Info("Redeploying application to apply changes...")
+		if err := actions.RestartApp(appName); err != nil {
+			logger.Error("Error redeploying application", "err", err)
+			os.Exit(1)
+		}
+		logger.Info(fmt.Sprintf("Dynamic paths updated for '%s'. The application is now restarting.", appName))
+	} else {
+		logger.Info(fmt.Sprintf("To deploy the app with the updated dynamic paths, run: mitte apps deploy-image %s", appName))
+	}
+}
+
+func runAppsListDynamicPaths(cmd *cobra.Command, args []string) {
+	appName, err := state.ResolveAppName(args[0])
+	if err != nil {
+		logger.Error(fmt.Sprintf("Error: %v", err))
+		os.Exit(1)
+	}
+
+	app, err := state.Load(appName)
+	if err != nil {
+		logger.Error(fmt.Sprintf("Could not load app '%s'", appName), "err", err)
+		os.Exit(1)
+	}
+
+	paths := app.DynamicPathsOrDefault()
+	isDefault := len(app.DynamicPaths) == 0
+
+	if len(paths) == 0 {
+		logger.Info(fmt.Sprintf("No dynamic paths for app '%s'.", appName))
+		return
+	}
+
+	if isDefault {
+		logger.Info(fmt.Sprintf("Dynamic paths for app '%s' (using defaults):", appName))
+	} else {
+		logger.Info(fmt.Sprintf("Dynamic paths for app '%s':", appName))
+	}
+	for i, p := range paths {
 		logger.Info(fmt.Sprintf("  %d. %s", i+1, p))
 	}
 }

@@ -357,6 +357,15 @@ mitte apps list-stream-paths <appname>
 # Remove streaming paths for an app (use --all to clear)
 mitte apps unset-stream-paths <appname> /sse/*
 
+# Configure dynamic (no-store) paths for an app (e.g. carts, checkouts, APIs)
+mitte apps set-dynamic-paths <appname> /cart* /checkout* /api/*
+
+# List dynamic paths for an app
+mitte apps list-dynamic-paths <appname>
+
+# Remove dynamic paths for an app (use --all to fall back to defaults)
+mitte apps unset-dynamic-paths <appname> /cart*
+
 # Deploy a pre-built image (after configuration)
 mitte apps deploy-image <appname>
 

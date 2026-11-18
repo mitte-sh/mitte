@@ -76,16 +76,17 @@ func reloadCaddy() error {
 // SetAppRoutes creates, updates, or deletes the Caddyfile for an app
 // to ensure its configuration matches the provided list of domains.
 func SetAppRoutes(appName string, domains []string, hostPort string, streamPaths []string) error {
-	return SetAppRoutesWithAuth(appName, domains, hostPort, false, "", streamPaths, true, true)
+	return SetAppRoutesWithAuth(appName, domains, hostPort, false, "", streamPaths, nil, true, true)
 }
 
 // SetAppRoutesWithAuth creates, updates, or deletes the Caddyfile for an app.
 // When authEnabled is true, a forward_auth block is added to protect the app.
 // streamPaths are path matchers (e.g. "/sse/*") that require streaming and
 // get a dedicated reverse_proxy with flush_interval -1 so SSE is not buffered.
-// compress controls response compression (zstd + gzip); cacheHeaders controls
-// static asset caching headers.
-func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, authEnabled bool, authPolicy string, streamPaths []string, compress bool, cacheHeaders bool) error {
+// dynamicPaths are path matchers that must never be cached (no-store); when
+// empty, the built-in defaults are used. compress controls response
+// compression (zstd + gzip); cacheHeaders controls static asset caching headers.
+func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, authEnabled bool, authPolicy string, streamPaths []string, dynamicPaths []string, compress bool, cacheHeaders bool) error {
 	// If an app has no domains, its config file should be removed.
 	if len(domains) == 0 {
 		logger.Info(fmt.Sprintf("No domains for '%s'. Removing Caddy route file.", appName))
@@ -103,7 +104,7 @@ func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, aut
 
 	// Join all domains with a space for the Caddyfile header.
 	domainHeader := strings.Join(domains, " ")
-	content := buildAppCaddyfile(domainHeader, hostPort, authEnabled, authPolicy, streamPaths, compress, cacheHeaders)
+	content := buildAppCaddyfile(domainHeader, hostPort, authEnabled, authPolicy, streamPaths, dynamicPaths, compress, cacheHeaders)
 
 	// Write/overwrite the file using sudo and tee.
 	cmd := exec.Command("sudo", "tee", filePath)
@@ -124,7 +125,7 @@ func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, aut
 // (flush_interval -1) so that SSE responses are flushed immediately.
 // compress enables zstd+gzip response compression; cacheHeaders enables
 // long-lived caching for immutable hashed assets.
-func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPolicy string, streamPaths []string, compress bool, cacheHeaders bool) string {
+func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPolicy string, streamPaths []string, dynamicPaths []string, compress bool, cacheHeaders bool) string {
 	var b strings.Builder
 
 	b.WriteString(domainHeader)
@@ -147,22 +148,30 @@ func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPoli
 	}
 
 	if cacheHeaders {
-		// Hashed/immutable assets can be cached aggressively; revalidating
-		// assets use a short cache with must-revalidate to stay correct.
-		// Streaming paths are excluded so SSE responses are never cached by
-		// clients or intermediaries.
-		b.WriteString("\t@immutable {\n")
-		b.WriteString("\t\tpath_regexp \\.(\\w{8,}\\.)?(js|css|woff2?|ttf|otf|png|jpe?g|webp|avif|gif|svg|ico|mp4|webm)$\n")
+		// Static assets are cached aggressively since they are assumed to be
+		// immutable (fingerprinted). Dynamic routes (cart, checkout, account,
+		// API) must never be cached by clients or intermediaries.
+		b.WriteString("\t@static {\n")
+		b.WriteString("\t\tpath *.ico *.css *.js *.gif *.webp *.avif *.jpg *.jpeg *.png *.svg *.woff2\n")
 		b.WriteString("\t}\n")
-		b.WriteString("\theader @immutable Cache-Control \"public, max-age=31536000, immutable\"\n")
+		b.WriteString("\theader @static Cache-Control \"public, max-age=31536000, immutable\"\n")
+
+		b.WriteString("\t@dynamic {\n")
+		for _, p := range dynamicPaths {
+			b.WriteString(fmt.Sprintf("\t\tpath %s\n", p))
+		}
+		b.WriteString("\t}\n")
 		if len(streamPaths) > 0 {
+			// Streaming paths must not be cached either.
 			b.WriteString("\t@sse_cache {\n")
 			for _, p := range streamPaths {
 				b.WriteString(fmt.Sprintf("\t\tpath %s\n", p))
 			}
 			b.WriteString("\t}\n")
+			b.WriteString("\theader @dynamic Cache-Control \"no-store, no-cache, must-revalidate\"\n")
 			b.WriteString("\theader <not @sse_cache> Cache-Control \"public, max-age=3600, must-revalidate\"\n")
 		} else {
+			b.WriteString("\theader @dynamic Cache-Control \"no-store, no-cache, must-revalidate\"\n")
 			b.WriteString("\theader Cache-Control \"public, max-age=3600, must-revalidate\"\n")
 		}
 	}
@@ -178,7 +187,21 @@ func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPoli
 		b.WriteString("\t}\n")
 	}
 
-	b.WriteString(fmt.Sprintf("\treverse_proxy localhost:%s\n", hostPort))
+	// Optimized reverse proxy: keep idle upstream connections warm for traffic
+	// bursts and flush responses promptly so slow clients cannot stall backends.
+	b.WriteString(fmt.Sprintf("\treverse_proxy localhost:%s {\n", hostPort))
+	b.WriteString("\t\ttransport http {\n")
+	b.WriteString("\t\t\tkeepalive 120s\n")
+	b.WriteString("\t\t\tkeepalive_idle_conns 64\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\tflush_interval -1\n")
+	b.WriteString("\t}\n")
+
+	// Access logging is disabled by default to reduce disk I/O.
+	b.WriteString("\tlog {\n")
+	b.WriteString("\t\toutput discard\n")
+	b.WriteString("\t}\n")
+
 	b.WriteString("}")
 
 	return b.String()
