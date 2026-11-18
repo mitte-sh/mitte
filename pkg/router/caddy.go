@@ -140,12 +140,10 @@ func buildAppCaddyfile(domainHeader, hostPort string, authEnabled bool, authPoli
 	if compress {
 		// Already-compressed formats gain nothing from re-compression, so skip
 		// them to avoid wasting CPU on the hot path.
-		b.WriteString("\t@compressed {\n")
-		b.WriteString("\t\tpath *.jpg *.jpeg *.png *.webp *.gif *.avif *.ico *.woff *.woff2 *.ttf *.otf *.zip *.gz *.br *.zst *.mp3 *.mp4 *.webm *.pdf\n")
+		b.WriteString("\t@compressible {\n")
+		b.WriteString("\t\tnot path *.jpg *.jpeg *.png *.webp *.gif *.avif *.ico *.woff *.woff2 *.ttf *.otf *.zip *.gz *.br *.zst *.mp3 *.mp4 *.webm *.pdf\n")
 		b.WriteString("\t}\n")
-		b.WriteString("\tencode zstd gzip {\n")
-		b.WriteString("\t\tmatch <not @compressed>\n")
-		b.WriteString("\t}\n")
+		b.WriteString("\tencode @compressible zstd gzip\n")
 	}
 
 	if cacheHeaders {

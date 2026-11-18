@@ -8,11 +8,11 @@ import (
 func TestBuildAppCaddyfileCompression(t *testing.T) {
 	content := buildAppCaddyfile("example.com", "localhost:8080", false, "", nil, true, false)
 
-	if !strings.Contains(content, "encode zstd gzip") {
-		t.Errorf("expected encode zstd gzip directive, got:\n%s", content)
+	if !strings.Contains(content, "encode @compressible zstd gzip") {
+		t.Errorf("expected encode @compressible zstd gzip directive, got:\n%s", content)
 	}
-	if !strings.Contains(content, "@compressed") {
-		t.Errorf("expected @compressed matcher, got:\n%s", content)
+	if !strings.Contains(content, "@compressible") {
+		t.Errorf("expected @compressible matcher, got:\n%s", content)
 	}
 	if strings.Contains(content, "Cache-Control") {
 		t.Errorf("did not expect cache headers when cacheHeaders is false, got:\n%s", content)
@@ -22,7 +22,7 @@ func TestBuildAppCaddyfileCompression(t *testing.T) {
 func TestBuildAppCaddyfileNoCompression(t *testing.T) {
 	content := buildAppCaddyfile("example.com", "localhost:8080", false, "", nil, false, true)
 
-	if strings.Contains(content, "encode zstd gzip") {
+	if strings.Contains(content, "encode @compressible zstd gzip") {
 		t.Errorf("did not expect encode directive when compress is false, got:\n%s", content)
 	}
 	if !strings.Contains(content, "Cache-Control") {
