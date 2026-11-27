@@ -430,7 +430,7 @@ func runAppsList(cmd *cobra.Command, args []string) {
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
 	defer w.Flush()
-	fmt.Fprintln(w, "APP\tSTATUS\tINTERNAL\tCREATED\tIMAGE TAG\tURLS")
+	fmt.Fprintln(w, "APP\tSTATUS\tINTERNAL\tCONTAINER\tPORT\tSTORED\tDOMAINS")
 
 	for _, file := range files {
 		if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
@@ -438,43 +438,60 @@ func runAppsList(cmd *cobra.Command, args []string) {
 		}
 		appName := strings.TrimSuffix(file.Name(), ".json")
 
-		var status, created, imageTag, urls, internalStr string
-
 		appState, err := state.Load(appName)
 		if err != nil {
-			urls = "error"
-		} else {
-			urls = strings.Join(appState.Domains, ", ")
-			if appState.Internal {
-				internalStr = "yes"
-			}
-			if appState.Disabled {
-				status = "disabled"
-			}
+			fmt.Fprintf(w, "%s\terror\t\t\t\t\t\n", appName)
+			continue
 		}
 
-		if status != "disabled" {
-			inspect, err := cli.ContainerInspect(context.Background(), appName)
+		internalStr := ""
+		if appState.Internal {
+			internalStr = "yes"
+		}
+
+		containerName := appState.ContainerName
+		if containerName == "" {
+			containerName = strings.ToLower(appName)
+		}
+
+		domains := strings.Join(appState.Domains, ", ")
+		if domains == "" {
+			domains = "-"
+		}
+
+		// The live host port is the authoritative value; the stored value is
+		// the cached routing port that may have gone stale after a restart.
+		var status, livePort string
+		if appState.Disabled {
+			status = "disabled"
+		} else {
+			inspect, err := cli.ContainerInspect(context.Background(), containerName)
 			if err != nil {
 				if errdefs.IsNotFound(err) {
 					status = "stopped"
-					created = "-"
-					imageTag = "(no image)"
 				} else {
 					status = "error"
 				}
 			} else {
 				status = inspect.State.Status
-				imageTag = filepath.Base(inspect.Config.Image)
-				createdTime, _ := time.Parse(time.RFC3339Nano, inspect.Created)
-				created = formatTimeAgo(createdTime)
+				if port, err := deployer.GetContainerHostPort(context.Background(), cli, containerName); err == nil {
+					livePort = port
+				}
 			}
-		} else {
-			created = "-"
-			imageTag = "-"
 		}
 
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", appName, status, internalStr, created, imageTag, urls)
+		if livePort == "" {
+			livePort = "-"
+		}
+		stored := appState.HostPort
+		if stored == "" {
+			stored = "-"
+		}
+		if livePort != "-" && appState.HostPort != "" && livePort != appState.HostPort {
+			stored = appState.HostPort + " (!)"
+		}
+
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", appName, status, internalStr, containerName, livePort, stored, domains)
 	}
 }
 
