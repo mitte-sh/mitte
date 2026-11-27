@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/docker/docker/api/types/container"
@@ -22,6 +23,14 @@ type DeployResult struct {
 	ContainerID string
 	HostPort    string
 }
+
+// Docker labels attached to every app container so the watcher and
+// reconciliation logic can reliably map a container back to its app without
+// guessing from the container name.
+const (
+	labelApp     = "com.mitte.app"
+	labelDomains = "com.mitte.domains"
+)
 
 // Deploy creates and starts a new container for the given app and image.
 // It also stops and removes any previous container for that app.
@@ -173,6 +182,10 @@ func Deploy(ctx context.Context, appName, imageTag string, volumes []string, por
 		Env:   envVars,
 		Cmd:   command,
 		User:  user,
+		Labels: map[string]string{
+			labelApp:     appName,
+			labelDomains: strings.Join(appState.Domains, ","),
+		},
 	}
 
 	hostConfig := &container.HostConfig{
@@ -245,43 +258,65 @@ func Deploy(ctx context.Context, appName, imageTag string, volumes []string, por
 
 // GetContainerHostPort inspects a running container and returns the host port
 // that is mapped to the specified internal container port (e.g., "80/tcp").
+// GetContainerHostPort inspects a running container and returns the host port
+// that should be used for routing. For containers that publish more than one
+// port (e.g. SSH + HTTP), it deterministically prefers well-known web ports so
+// the Caddy route never ends up pointing at a non-HTTP service.
 func GetContainerHostPort(ctx context.Context, cli *client.Client, containerIDOrName string) (string, error) {
-	// --- 1. Inspect the container ---
 	inspectResp, err := cli.ContainerInspect(ctx, containerIDOrName)
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect container '%s': %w", containerIDOrName, err)
 	}
 
-	// // The key for the port map is of type nat.Port, not a simple string.
-	// // We must create it correctly.
-	// port, err := nat.NewPort("tcp", strings.Split(containerPort, "/")[0])
-	// if err != nil {
-	// 	return "", fmt.Errorf("invalid containerPort format '%s': %w", containerPort, err)
-	// }
-	//
-	// // --- 2. Find the port binding ---
-	// portBindings := inspectResp.NetworkSettings.Ports[port]
-	// if len(portBindings) == 0 {
-	// 	return "", fmt.Errorf("container '%s' is running, but no host port mapping was found for container port %s", containerIDOrName, containerPort)
-	// }
-	//
-	// // The first binding is the one we want.
-	// hostPort := portBindings[0].HostPort
-	// return hostPort, nil
-
-	// 2. Discover the port
-	// The Ports map contains all port bindings. We'll iterate through it and grab the first one we find.
-	// This is a robust strategy for single-port web applications.
-	for _, portBindings := range inspectResp.NetworkSettings.Ports {
-		if len(portBindings) > 0 && portBindings[0].HostPort != "" {
-			// Found a valid binding, return its host port
-			return portBindings[0].HostPort, nil
+	// Gather every published host port together with its container port. Map
+	// iteration order is random, so collect first and sort deterministically.
+	ports := make(map[int]string)
+	for containerPort, bindings := range inspectResp.NetworkSettings.Ports {
+		if len(bindings) > 0 && bindings[0].HostPort != "" {
+			ports[containerPort.Int()] = bindings[0].HostPort
 		}
 	}
 
-	// 3. If we finish the loop and find nothing, the container has no exposed ports.
-	return "", fmt.Errorf("container '%s' is running, but no exposed ports were found to be mapped to the host", containerIDOrName)
+	hostPort, ok := pickHostPort(ports)
+	if !ok {
+		return "", fmt.Errorf("container '%s' is running, but no exposed ports were found to be mapped to the host", containerIDOrName)
+	}
+	return hostPort, nil
+}
 
+// pickHostPort chooses a host port for routing from a map of container ports to
+// host ports. Web ports are preferred, then the lowest container port, so the
+// selection is deterministic regardless of map iteration order.
+func pickHostPort(ports map[int]string) (string, bool) {
+	if len(ports) == 0 {
+		return "", false
+	}
+
+	keys := make([]int, 0, len(ports))
+	for p := range ports {
+		keys = append(keys, p)
+	}
+
+	sort.Slice(keys, func(i, j int) bool {
+		iWeb := isWebPort(keys[i])
+		jWeb := isWebPort(keys[j])
+		if iWeb != jWeb {
+			return iWeb
+		}
+		return keys[i] < keys[j]
+	})
+
+	return ports[keys[0]], true
+}
+
+// isWebPort reports whether a container port is a well-known HTTP/HTTPS port.
+func isWebPort(port int) bool {
+	switch port {
+	case 80, 443, 8000, 8080, 8081, 3000, 4000, 5000, 9000:
+		return true
+	default:
+		return false
+	}
 }
 
 // isPortAllocatedError checks if an error is due to a port already being allocated

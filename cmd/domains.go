@@ -76,7 +76,7 @@ var domainsAddCmd = &cobra.Command{
 		defer cli.Close()
 
 		// Get the running container's port
-		port, err := deployer.GetContainerHostPort(context.Background(), cli, appName)
+		port, err := deployer.GetContainerHostPort(context.Background(), cli, state.ResolveContainerName(app))
 		if err != nil {
 			logger.Error(fmt.Sprintf("Error: Could not find a running container for app '%s'. Cannot update domain.", appName))
 			os.Exit(1)
@@ -158,7 +158,7 @@ var domainsRemoveCmd = &cobra.Command{
 			}
 			defer cli.Close()
 
-			port, err = deployer.GetContainerHostPort(context.Background(), cli, appName)
+			port, err = deployer.GetContainerHostPort(context.Background(), cli, state.ResolveContainerName(app))
 			if err != nil {
 				logger.Error(fmt.Sprintf("Error: Could not find a running container for app '%s'. Cannot update domains.", appName))
 				os.Exit(1)

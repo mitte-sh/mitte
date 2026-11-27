@@ -449,10 +449,7 @@ func runAppsList(cmd *cobra.Command, args []string) {
 			internalStr = "yes"
 		}
 
-		containerName := appState.ContainerName
-		if containerName == "" {
-			containerName = strings.ToLower(appName)
-		}
+		containerName := state.ResolveContainerName(appState)
 
 		domains := strings.Join(appState.Domains, ", ")
 		if domains == "" {

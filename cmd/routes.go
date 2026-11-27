@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/docker/docker/client"
 	"github.com/spf13/cobra"
@@ -61,10 +60,7 @@ var routesCheckCmd = &cobra.Command{
 		}
 		defer cli.Close()
 
-		containerName := app.ContainerName
-		if containerName == "" {
-			containerName = strings.ToLower(appName)
-		}
+		containerName := state.ResolveContainerName(app)
 
 		currentPort, err := deployer.GetContainerHostPort(ctx, cli, containerName)
 		if err != nil {

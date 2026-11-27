@@ -153,6 +153,16 @@ func (a *App) SyncEnv() {
 	a.EnvVars = newVars
 }
 
+// ResolveContainerName returns the Docker container name for an app, honoring
+// any custom ContainerName and falling back to the lowercased app name. This
+// centralizes the resolution so every call site agrees on the same name.
+func ResolveContainerName(app *App) string {
+	if app.ContainerName != "" {
+		return app.ContainerName
+	}
+	return strings.ToLower(app.AppName)
+}
+
 // ResolveAppName takes a string that is either a short app name or a domain
 // and returns the canonical short app name. It returns an empty string and an
 // error if no matching app can be found.

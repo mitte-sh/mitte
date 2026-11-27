@@ -107,10 +107,17 @@ func SetAppRoutesWithAuth(appName string, domains []string, hostPort string, aut
 	content := buildAppCaddyfile(domainHeader, hostPort, authEnabled, authPolicy, streamPaths, dynamicPaths, compress, cacheHeaders)
 
 	// Write/overwrite the file using sudo and tee.
-	cmd := exec.Command("sudo", "tee", filePath)
+	// The write is made atomic by staging to a temporary file in the same
+	// directory and then renaming it into place, so a concurrent Caddy reload
+	// never reads a half-written Caddyfile.
+	tmpPath := filePath + ".tmp"
+	cmd := exec.Command("sudo", "tee", tmpPath)
 	cmd.Stdin = strings.NewReader(content)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to write route file %s with sudo: %w", filePath, err)
+	}
+	if output, err := exec.Command("sudo", "mv", "-f", tmpPath, filePath).CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to move route file into place %s: %w\nOutput: %s", filePath, err, string(output))
 	}
 	logger.Info(fmt.Sprintf("Route file %s set successfully.", filePath))
 
